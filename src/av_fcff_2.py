@@ -3517,6 +3517,106 @@ def _log_reit_hold(ticker: str, industry: str) -> None:
     )
 
 
+# Signatures of the generic "ran out of real quarterly data mid-calculation"
+# failure class (2026-11-22) -- distinct from every NAMED gate above
+# (REIT_HOLD, UNSUPPORTED_FINANCIAL_SUBTYPE, insufficient-growth-history,
+# SIC-7359 rental-merchandise, return_on_capital-is-None), which already
+# have their own greppable log lines and must never be double-counted here.
+# This is specifically the class investigated live 2026-11-22 against 15
+# real tickers: confirmed heterogeneous root causes (genuine zero activity,
+# entity-level mismatch in combined holdco/opco filings, and -- the
+# majority -- real data that exists on the company's own EDGAR filing but
+# is unreachable through either Intrinio pathway this engine has access to,
+# standardized or as-reported). No code fix exists for this class; this
+# report exists so each new occurrence gets the same manual EDGAR-grounded
+# review rather than silently retrying forever (see Iggy's iggy-valuation-
+# update SKILL.md Step 5b, whose own retry-file comment explicitly assumes
+# "the underlying data is fine" -- not true for this failure class).
+MISSING_DATA_ERROR_SIGNATURES = ["list index out of range"]
+
+
+class _MissingDataReportHandler(logging.Handler):
+    """Attached only for the duration of main()'s batch loop (both passes).
+    Captures every "Skipping {ticker}: {reason}" warning this module's own
+    broad per-ticker except-clauses already log, and keeps the LATEST
+    reason seen per ticker (a ticker that fails, retries, and fails again
+    should be reported with its final-pass reason, not its first). Never
+    raises and never alters control flow -- a logging handler is purely an
+    observer; it cannot change what main() already does with a None result.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.reasons_by_ticker: dict[str, str] = {}
+
+    def emit(self, record):
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return
+        if not msg.startswith("Skipping "):
+            return
+        rest = msg[len("Skipping "):]
+        if ":" not in rest:
+            return
+        ticker, reason = rest.split(":", 1)
+        self.reasons_by_ticker[ticker.strip()] = reason.strip()
+
+
+def write_missing_data_report(
+    failed_reasons: dict[str, str], valuation_date: str, out_dir: str | None = None,
+) -> str:
+    """Writes data/missing_data_report_<valuation_date>.md -- one row per
+    ticker whose FINAL (post-retry) failure reason matches
+    MISSING_DATA_ERROR_SIGNATURES, for manual EDGAR-based review per the
+    2026-11-22 methodology (docs/decisions.md). Always writes a file, even
+    when zero tickers match -- an absent file is indistinguishable from
+    "this report never ran"; an explicit "none tonight" line is not, and a
+    standing Addie flag for "report missing" would otherwise need to exist
+    just to detect its own absence.
+    """
+    out_dir = out_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"missing_data_report_{valuation_date}.md")
+
+    matches = {
+        t: r for t, r in failed_reasons.items()
+        if any(sig in r for sig in MISSING_DATA_ERROR_SIGNATURES)
+    }
+
+    lines = [f"# Missing-Quarterly-Data Report -- {valuation_date}", ""]
+    if not matches:
+        lines.append(
+            "No missing-quarterly-data (list-index-out-of-range-class) failures "
+            "in tonight's batch."
+        )
+    else:
+        lines.append(
+            f"{len(matches)} ticker(s) failed tonight with a missing-quarterly-data "
+            f"signature:"
+        )
+        lines.append("")
+        lines.append("| Ticker | Reason |")
+        lines.append("|---|---|")
+        for t in sorted(matches):
+            lines.append(f"| {t} | {matches[t]} |")
+        lines.append("")
+        lines.append(
+            "Each of these needs manual EDGAR verification before assuming anything "
+            "about recoverability -- the 2026-11-22 investigation of 15 real tickers "
+            "found genuinely different root causes per ticker (confirmed-zero "
+            "activity, entity-level mismatch in combined holdco/opco filings, and -- "
+            "the majority -- real filed data unreachable through either Intrinio "
+            "pathway this engine has access to). No blanket rule is safe; see "
+            "docs/decisions.md 2026-11-22 for the methodology."
+        )
+
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
 def value_stock(ticker: str, growth_period: int, db_path: str | None = None):
     """
     Route to the correct valuation model based on industry:
@@ -6189,6 +6289,13 @@ def main():
     if args.limit:
         tickers = tickers[:args.limit]
 
+    # Attached for the whole batch (both passes) -- see
+    # _MissingDataReportHandler's docstring and write_missing_data_report()
+    # above. Detached and reported on right before the Excel summary at the
+    # bottom of this function.
+    _missing_data_handler = _MissingDataReportHandler()
+    logger.addHandler(_missing_data_handler)
+
     # Skip permanently-excluded tickers before the first attempt, not just
     # before tomorrow's Iggy-level retry filtering — see get_excluded_tickers()
     # docstring and docs/known_errors.md 2026-07-23. Batch modes only: a
@@ -6291,6 +6398,15 @@ def main():
                 f"{len(still_failed)} ticker(s) still failed after retry pass: "
                 f"{', '.join(still_failed)}"
             )
+    else:
+        still_failed = []
+
+    logger.removeHandler(_missing_data_handler)
+    report_path = write_missing_data_report(
+        {t: r for t, r in _missing_data_handler.reasons_by_ticker.items() if t in still_failed},
+        str(date.today()),
+    )
+    print(f"Missing-data report written: {report_path}")
 
     if db_conn:
         db_conn.close()
