@@ -53,6 +53,7 @@ FINANCIAL_DATA_DB_PATH = "/Volumes/Financial_Data/financial_data.db"
 # inside _classify_and_route()/value_stock()/value_stock_detail(), where
 # this module is already fully initialized by the time they run.
 from config import INTRINIO_KEY
+from db_helpers import load_open_holdings
 import json
 import logging
 import math
@@ -592,6 +593,36 @@ def rd_quarterly_series(ticker, n_quarters=4):
 # it was requested under, not "av" -- it's what enterprise_quote() actually
 # returned for that (ticker, DATA_PROVIDER) combination.
 _QUOTE_CACHE: dict = {}
+
+# Held-tickers cache for wealth_creator_prefilter_note()'s held-position
+# exception (2026-11-22) -- loaded once per process, not once per ticker,
+# same caching discipline as _QUOTE_CACHE above (a 2,300-ticker nightly
+# batch must not hit portfolio.db 2,300 times for a set that never
+# changes mid-run). _HELD_LOOKUP_FAILED is a separate flag (not folded
+# into the cache itself) so a lookup failure can be distinguished from a
+# legitimately empty portfolio -- on failure, _is_currently_held() must
+# fail OPEN (treat every ticker as held, i.e. never apply the gate) so a
+# transient portfolio.db error can never silently withhold a real held
+# position's valuation and break sell-signal monitoring.
+_HELD_TICKERS_CACHE: set | None = None
+_HELD_LOOKUP_FAILED: bool = False
+
+
+def _is_currently_held(ticker: str) -> bool:
+    global _HELD_TICKERS_CACHE, _HELD_LOOKUP_FAILED
+    if _HELD_LOOKUP_FAILED:
+        return True
+    if _HELD_TICKERS_CACHE is None:
+        try:
+            _HELD_TICKERS_CACHE = set(load_open_holdings().keys())
+        except Exception as exc:
+            logger.warning(
+                f"Held-tickers lookup failed ({exc}) -- wealth-creator "
+                "pre-filter disabled for this run (fail open)."
+            )
+            _HELD_LOOKUP_FAILED = True
+            return True
+    return ticker.upper() in _HELD_TICKERS_CACHE
 
 
 def enterprise_quote(ticker, api_key):
@@ -2060,6 +2091,68 @@ def rd_spike_note(rd_quarters: list) -> str:
         "one-time acquisition-related IPR&D charge being treated as ordinary "
         "capitalizable R&D spend, inflating adjusted EBIT. Valuation withheld "
         "rather than grown forward from an unverified earnings base."
+    )
+
+
+# Wealth-creator pre-filter, Jim's idea (docs/decisions.md, see this
+# session's memory 2026-11-21/22) -- added 2026-11-22. Context: a 1,101-
+# ticker reinvestment-rate-distortion population audit this week found
+# only 297 wealth creators (ROIC > WACC); the other 665 are wealth
+# destroyers. The growth-forecast/reinvestment-rate machinery just below
+# this gate is exactly the part of this engine most exposed to the
+# reinvestment-rate distortions that same audit spent days chasing. A
+# ticker that's already a wealth destroyer on ROIC vs. WACC alone will
+# never be a legitimate BUY candidate regardless of what IV the rest of
+# the model produces -- so for a ticker we don't hold, there's no buy
+# decision riding on getting that number right, and no reason to expose
+# it to distortion-prone machinery at all.
+#
+# NEVER applies to a currently-held ticker, regardless of wealth-creator
+# status -- held wealth destroyers still need a real IV for sell-signal
+# monitoring (STRA's real 2026-11-11 sell-signal precedent is exactly
+# this case). This is a "don't value NEW wealth-destroyer candidates"
+# gate, not "never value wealth destroyers" -- see _is_currently_held()'s
+# docstring for the fail-open discipline that protects this exception
+# even when the portfolio lookup itself fails.
+#
+# Explicitly NOT a change to the growth screen's own gates (Revenue CAGR,
+# Net Income CAGR, D/E, earnings history, trailing P/E) -- ROIC remains
+# forbidden there per CLAUDE.md's "ROIC is NOT a growth screen criterion.
+# Ever." This gate lives entirely in the FCFF valuation path (this file),
+# never in growth_screen_2.py/growth_monitor.py.
+def wealth_creator_prefilter_note(
+    return_on_capital: float | None, cost_of_capital: float | None, is_held: bool
+) -> str:
+    """
+    Flag (and the caller withholds the valuation, same pattern as every
+    other gate in this file) when a ticker is a wealth destroyer
+    (ROIC <= WACC) AND is not currently held in any open portfolio lot.
+
+    `return_on_capital`/`cost_of_capital`: the same ROIC/WACC figures
+    already computed earlier in the caller (calc_gated_return_on_capital()/
+    calc_discount_rate()) -- this function makes no new calculation or
+    fetch of its own, only the comparison + held-position exception.
+    `is_held`: from _is_currently_held(ticker) -- see that function's
+    docstring for the fail-open discipline on lookup failure.
+
+    Either figure being None degrades to no-op (never fabricate an
+    opinion from a missing input) -- in practice this never happens here,
+    since the caller already stopped earlier if return_on_capital were
+    None, but kept defensive for any future call site.
+    """
+    if is_held:
+        return ""
+    if return_on_capital is None or cost_of_capital is None:
+        return ""
+    if return_on_capital > cost_of_capital:
+        return ""
+    return (
+        f"Wealth destroyer (ROIC {return_on_capital:.1%} <= WACC {cost_of_capital:.1%}) "
+        "and not currently held in any portfolio -- valuation withheld rather than run "
+        "through growth-forecast/reinvestment-rate machinery for a ticker that would "
+        "never be a legitimate buy candidate regardless of the resulting number. Held "
+        "wealth destroyers are never affected by this gate; they still get a real IV "
+        "for sell-signal monitoring."
     )
 
 
@@ -4123,6 +4216,38 @@ def _value_stock_fcff(ticker: str, growth_period: int, industry: str, db_path: s
                 notes=roc_notes,
                 analyst_count=analyst_count,
             )
+
+        # Moved up from just before terminal_cost_of_capital (2026-11-22) --
+        # wealth_creator_prefilter_note() below needs cost_of_capital BEFORE
+        # the growth-forecast/reinvestment-rate machinery runs, not after.
+        # Nothing between here and that former location reads discount_rate,
+        # confirmed by grep before moving it.
+        levered_beta = calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE)
+        discount_rate = calc_discount_rate(
+            inc_stmnt, bv_debt, market_cap, unlevered_beta, RISK_FREE, EQ_PREM
+        )
+        logger.info(f"disc rate {discount_rate:,.4f}")
+
+        wc_prefilter_note = wealth_creator_prefilter_note(
+            return_on_capital, discount_rate, _is_currently_held(ticker)
+        )
+        if wc_prefilter_note:
+            logger.warning(f"{ticker}: {wc_prefilter_note}")
+            return Stock_Value(
+                ticker=ticker, valuation_date=valuation_date, ent_name=ent_name,
+                industry=industry, cik=cik,
+                beta=levered_beta,
+                market_cap=market_cap,
+                price=price, shares_outstanding=shares_outstanding,
+                risk_free_rate=RISK_FREE, eq_premium=EQ_PREM,
+                growth_rate=0.0, cost_of_capital=0.0, wealth_pc=0.0,
+                fcff_value=0.0, terminal_value=0.0, share_value=0.0,
+                margin_of_safety=0.0, margin_of_safety_pc=0.0, target_price=0.0,
+                earnings_yield=0.0, dividend_yield=dividend_yield,
+                notes=wc_prefilter_note,
+                analyst_count=analyst_count,
+            )
+
         # Uncapped 2026-09-13 -- Ginzu has no cap here either; see
         # high_growth_rate_note(), wired into `notes` below instead.
         # 2026-10-01: kept only as Section 10's diagnostic consistency-check
@@ -4219,12 +4344,6 @@ def _value_stock_fcff(ticker: str, growth_period: int, industry: str, db_path: s
                 notes=insufficient_history_note,
                 analyst_count=analyst_count,
             )
-
-        levered_beta = calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE)
-        discount_rate = calc_discount_rate(
-            inc_stmnt, bv_debt, market_cap, unlevered_beta, RISK_FREE, EQ_PREM
-        )
-        logger.info(f"disc rate {discount_rate:,.4f}")
 
         # Anomalous wealth-creator fallback (2026-09-29) -- SUPERSEDED
         # 2026-10-01 by the HessGrp growth-forecast methodology above,
@@ -5094,6 +5213,40 @@ def _value_stock_detail_fcff(
             raise ValueError(roc_notes)
         if roc_notes:
             logger.warning(f"{ticker}: {roc_notes}")
+
+        # Moved up from just before the stable-phase block (2026-11-22,
+        # matching the batch-path move) -- wealth_creator_prefilter_note()
+        # below needs discount_rate BEFORE the growth-forecast/
+        # reinvestment-rate machinery runs, not after. Compute discount
+        # rate components inline to capture intermediates for the Excel
+        # report, same as this block always did at its old location.
+        levered_beta = calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE)
+        cost_of_equity = RISK_FREE + (levered_beta * EQ_PREM)
+        int_cover = calc_interest_coverage(
+            inc_stmnt["ebit"][0], inc_stmnt["interest_expense"][0], bv_debt, RISK_FREE
+        )
+        def_spread = hg_dcflib.get_default_spread(int_cover)
+        cost_of_debt_pretax = RISK_FREE + def_spread
+        cost_of_debt_aftertax = cost_of_debt_pretax * (1 - MARGINAL_TAX_RATE)
+        # WACC weights use market value of equity, book value of debt (Damodaran's
+        # prescribed methodology — market debt is rarely observable, market equity
+        # is trivial: price x shares). Previously weighted by book equity here,
+        # diverging from calc_discount_rate() (used by the batch path, and by this
+        # same function's own stable-phase rate two lines below) — see
+        # docs/known_errors.md 2026-08-01.
+        total_capital = market_cap + bv_debt
+        percent_debt = bv_debt / total_capital if total_capital > 0 else 0.5
+        percent_equity = 1 - percent_debt
+        discount_rate = (cost_of_debt_aftertax * percent_debt) + (
+            cost_of_equity * percent_equity
+        )
+
+        wc_prefilter_note = wealth_creator_prefilter_note(
+            return_on_capital, discount_rate, _is_currently_held(ticker)
+        )
+        if wc_prefilter_note:
+            raise ValueError(wc_prefilter_note)
+
         # Uncapped 2026-09-13 -- Ginzu has no cap here either; this path has
         # no `notes` field (it's the single-ticker Excel report, already
         # human-reviewed directly), see high_growth_rate_note()'s docstring.
@@ -5137,28 +5290,6 @@ def _value_stock_detail_fcff(
                 "rate would produce a false-confidence IV; valuation withheld rather than "
                 "manufactured."
             )
-
-        # Compute discount rate components inline to capture intermediates
-        levered_beta = calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE)
-        cost_of_equity = RISK_FREE + (levered_beta * EQ_PREM)
-        int_cover = calc_interest_coverage(
-            inc_stmnt["ebit"][0], inc_stmnt["interest_expense"][0], bv_debt, RISK_FREE
-        )
-        def_spread = hg_dcflib.get_default_spread(int_cover)
-        cost_of_debt_pretax = RISK_FREE + def_spread
-        cost_of_debt_aftertax = cost_of_debt_pretax * (1 - MARGINAL_TAX_RATE)
-        # WACC weights use market value of equity, book value of debt (Damodaran's
-        # prescribed methodology — market debt is rarely observable, market equity
-        # is trivial: price x shares). Previously weighted by book equity here,
-        # diverging from calc_discount_rate() (used by the batch path, and by this
-        # same function's own stable-phase rate two lines below) — see
-        # docs/known_errors.md 2026-08-01.
-        total_capital = market_cap + bv_debt
-        percent_debt = bv_debt / total_capital if total_capital > 0 else 0.5
-        percent_equity = 1 - percent_debt
-        discount_rate = (cost_of_debt_aftertax * percent_debt) + (
-            cost_of_equity * percent_equity
-        )
 
         # Anomalous wealth-creator fallback (2026-09-29) -- SUPERSEDED
         # 2026-10-01 by the HessGrp growth-forecast methodology above, same
