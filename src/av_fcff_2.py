@@ -571,6 +571,17 @@ def research_and_development(ticker, rd_years, api_key):
     return hg_dcflib.get_rAndD_repository(ticker, rd_years, INTRINIO_KEY)
 
 
+def rd_quarterly_series(ticker, n_quarters=4):
+    """Most-recent-first, UNAGGREGATED per-quarter R&D-expense dollar
+    figures -- added 2026-11-22 for rd_spike_note() below. Deliberately a
+    separate fetch from research_and_development()'s TTM blocks; see
+    rd_spike_note()'s docstring for why. Sourced exclusively from
+    financial_data.db via hg_dcflib.get_rd_quarterly_series_repository()
+    -- same no-live-fallback posture as every other repository-sourced
+    fetcher in this module."""
+    return hg_dcflib.get_rd_quarterly_series_repository(ticker, n_quarters)
+
+
 # Populated by prefetch_quotes() before a batch run — see that function's
 # docstring and docs/known_errors.md (2026-07-22) for why quote and
 # fundamentals calls are deliberately kept out of the same time window.
@@ -1974,6 +1985,81 @@ def margin_break_note(ebit_blocks: list, revenue_blocks: list) -> str:
         "tariff income) inflating the current period, not a sustainable margin "
         "shift. Valuation withheld rather than grown forward from an unverified "
         "earnings base."
+    )
+
+
+# INCY (Incyte) real-world case, EDGAR-confirmed 2026-11-22: Q3 2026 R&D
+# expense was $1,791,656K vs. $506,584K the same quarter a year prior (a
+# 3.5x spike) -- a one-time acquisition-related IPR&D charge. calc_adj_
+# ebit() adds back the full current-TTM R&D figure (amort_schedule
+# ["rAndDExpense"][0]) to EBIT per Damodaran's R&D-capitalization
+# procedure, which assumes that figure represents ordinary, poolable
+# organic R&D spend worth capitalizing -- not a one-time acquisition
+# write-off. Live-confirmed this inflates INCY's adjusted EBIT from a real
+# raw TTM EBIT of $626.5M to ~$2.0B, a ~3.2x distortion that then compounds
+# forward through growth/reinvestment/terminal value exactly like the
+# margin-break gate above, just via the R&D add-back instead of raw EBIT.
+#
+# Deliberately measured quarter-over-quarter, NOT on the same TTM blocks
+# amort_schedule/calc_adj_ebit() use -- confirmed live that TTM aggregation
+# dilutes this exact spike to an unflaggable ~1.1-1.7x (one anomalous
+# quarter blended with three normal ones), indistinguishable from organic
+# R&D growth at any safe threshold. Measured per-quarter, the same spike is
+# a clean 3.27-3.54x. Threshold calibrated against 18 real tickers'
+# unaggregated quarterly R&D history, not just INCY: LLY's genuine,
+# organic R&D ramp (real pipeline investment, not a data error) is the
+# tightest real near-miss at 1.68x quarter-over-trailing-3-average; PLTR/
+# META/NVDA/AMD/TSLA/JNJ/PFE/ABBV/AAPL/MSFT/REGN/VRTX/MRNA/BIIB/CRMD/CRWD
+# all ratio under 1.4x. GILD had a real, large single-quarter R&D spike
+# ($12.9B) one quarter prior to its current quarter at calibration time --
+# correctly NOT flagged, since by the time it's the "trailing" quarter
+# rather than "current," calc_adj_ebit() is no longer using it as the
+# add-back figure; this gate's job is only to catch the distortion while
+# it's live in the current period, same scope as the margin-break gate.
+RD_SPIKE_RATIO_THRESHOLD = 2.5
+RD_SPIKE_MIN_TRAILING_DOLLARS = 2_000_000.0
+
+
+def rd_spike_note(rd_quarters: list) -> str:
+    """
+    Flag (and the caller withholds the valuation, same pattern as
+    margin_break_note() above) when the most recent single quarter's raw
+    R&D expense is an extreme outlier versus the trailing quarters'
+    average -- the signature of a one-time acquisition-related IPR&D
+    charge or similar non-recurring item being added back to EBIT by
+    calc_adj_ebit() as if it were ordinary capitalizable R&D spend.
+
+    `rd_quarters`: most-recent-first list of raw per-quarter R&D-expense
+    dollars (float or None per quarter), the shape rd_quarterly_series()
+    returns. Requires at least 4 entries (current + 3 trailing) to have
+    an opinion -- degrades to no-op on thin history, same "flag what we
+    can determine, never fabricate" discipline as everything else in this
+    file. RD_SPIKE_MIN_TRAILING_DOLLARS exists only to skip pure noise
+    (a small company's R&D moving from, say, $200K to $800K is a 4x ratio
+    on an amount too small to matter to any downstream EBIT adjustment) --
+    not a materiality-to-EBIT judgment, which would reintroduce the same
+    near-zero-denominator instability margin_break_note()'s minimum-margin
+    floor exists to avoid.
+    """
+    if not rd_quarters or len(rd_quarters) < 4:
+        return ""
+    current = rd_quarters[0]
+    trailing = [v for v in rd_quarters[1:] if v is not None]
+    if current is None or not trailing:
+        return ""
+    trailing_avg = sum(trailing) / len(trailing)
+    if trailing_avg < RD_SPIKE_MIN_TRAILING_DOLLARS:
+        return ""
+    ratio = current / trailing_avg
+    if ratio <= RD_SPIKE_RATIO_THRESHOLD:
+        return ""
+    return (
+        f"Most-recent-quarter R&D expense (${current:,.0f}) is {ratio:.1f}x the "
+        f"trailing {len(trailing)}-quarter average (${trailing_avg:,.0f}) -- confirmed "
+        "via EDGAR (Incyte/INCY, 2026-11-22) that this signature indicates a "
+        "one-time acquisition-related IPR&D charge being treated as ordinary "
+        "capitalizable R&D spend, inflating adjusted EBIT. Valuation withheld "
+        "rather than grown forward from an unverified earnings base."
     )
 
 
@@ -3996,6 +4082,28 @@ def _value_stock_fcff(ticker: str, growth_period: int, industry: str, db_path: s
                 analyst_count=analyst_count,
             )
 
+        try:
+            rd_spike = rd_spike_note(rd_quarterly_series(ticker))
+        except Exception as exc:
+            logger.warning(f"{ticker}: R&D-spike check skipped ({exc}).")
+            rd_spike = ""
+        if rd_spike:
+            logger.warning(f"{ticker}: {rd_spike}")
+            return Stock_Value(
+                ticker=ticker, valuation_date=valuation_date, ent_name=ent_name,
+                industry=industry, cik=cik,
+                beta=calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE),
+                market_cap=market_cap,
+                price=price, shares_outstanding=shares_outstanding,
+                risk_free_rate=RISK_FREE, eq_premium=EQ_PREM,
+                growth_rate=0.0, cost_of_capital=0.0, wealth_pc=0.0,
+                fcff_value=0.0, terminal_value=0.0, share_value=0.0,
+                margin_of_safety=0.0, margin_of_safety_pc=0.0, target_price=0.0,
+                earnings_yield=0.0, dividend_yield=dividend_yield,
+                notes=rd_spike,
+                analyst_count=analyst_count,
+            )
+
         return_on_capital, roc_notes = calc_gated_return_on_capital(
             ticker, adjusted_ebiat, adjusted_bv_equity, bv_debt, bal_sht, inc_stmnt, db_path
         )
@@ -4970,6 +5078,14 @@ def _value_stock_detail_fcff(
         margin_break = margin_break_note(inc_stmnt["ebit"], inc_stmnt["totalRevenue"])
         if margin_break:
             raise ValueError(margin_break)
+
+        try:
+            rd_spike = rd_spike_note(rd_quarterly_series(ticker))
+        except Exception as exc:
+            logger.warning(f"{ticker}: R&D-spike check skipped ({exc}).")
+            rd_spike = ""
+        if rd_spike:
+            raise ValueError(rd_spike)
 
         return_on_capital, roc_notes = calc_gated_return_on_capital(
             ticker, adjusted_ebiat, adjusted_bv_equity, bv_debt, bal_sht, inc_stmnt, db_path

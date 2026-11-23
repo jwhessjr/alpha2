@@ -1523,10 +1523,27 @@ def get_cash_flow_intrinio(company: str, apiKey: str) -> dict:
 # ---------------------------------------------------------------------------
 
 from financial_data_repository_reader import (
-    fetch_quarterly_ttm, fetch_point_in_time_series,
+    fetch_quarterly_ttm, fetch_point_in_time_series, fetch_quarterly_rd_series,
     FINANCIAL_DATA_REPOSITORY_DB_PATH, _connect, resolve_company_id,
     _recent_periods, _values_for_fundamentals,
 )
+
+
+def get_rd_quarterly_series_repository(company: str, n_quarters: int = 4) -> list:
+    """Most-recent-first list of raw, UNAGGREGATED quarterly R&D-expense
+    dollar figures (float or None per quarter) -- see
+    fetch_quarterly_rd_series()'s docstring for why this is deliberately
+    NOT the same TTM-block shape get_rAndD_repository() above returns.
+    Added 2026-11-22 for av_fcff_2.py's R&D-spike gate. Returns [] (never
+    raises) when the ticker can't be resolved or has no history -- same
+    "degrade to a safe empty shape, let the caller's own gate decide
+    whether it has enough to have an opinion" convention as every other
+    repository fetcher in this file.
+    """
+    result = fetch_quarterly_rd_series(company, n_quarters)
+    if result is None:
+        return []
+    return [r["rdExpense"] for r in result]
 
 
 def _live_lease_addback_for_current_period(company: str, apiKey: str, standardized_longtermdebt: float) -> tuple[float, float]:

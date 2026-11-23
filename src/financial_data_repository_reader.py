@@ -789,3 +789,44 @@ def fetch_quarterly_eps_series(
         return out
     finally:
         conn.close()
+
+
+def fetch_quarterly_rd_series(
+    ticker: str, n_quarters: int = 4, db_path: str = FINANCIAL_DATA_REPOSITORY_DB_PATH,
+) -> Optional[list[dict]]:
+    """Up to `n_quarters` individual, UNAGGREGATED quarterly R&D-expense
+    observations, most-recent-first -- added 2026-11-22 for av_fcff_2.py's
+    R&D-spike gate (INCY: a one-time acquisition-related IPR&D charge of
+    $1.79B in a single quarter, 3.5x the same quarter a year prior).
+
+    Deliberately separate from fetch_quarterly_ttm(), the same way
+    fetch_quarterly_eps_series() above is: that function SUMS quarters
+    into rolling TTM blocks, which dilutes a single-quarter spike across
+    four quarters -- confirmed live (2026-11-22) that INCY's TTM-block R&D
+    ratio (current TTM vs. trailing TTM average) is only ~1.1-1.7x, too
+    mild to separate from genuine organic R&D growth at ANY safe
+    threshold, while the same spike measured quarter-over-quarter is a
+    clean, unambiguous 3.27-3.54x -- the TTM aggregation itself is what
+    was hiding the signal.
+
+    Field: rdExpense -> rdexpense. Returns None only if the ticker can't
+    be resolved or has zero income_statement periods on file. A period
+    present but missing the tag gets rdExpense=None (never fabricated,
+    never skipped -- same per-period degrade as reportedEPS above).
+    """
+    conn = _connect(db_path)
+    try:
+        company_id = resolve_company_id(conn, ticker)
+        if company_id is None:
+            return None
+        periods = _recent_periods(conn, company_id, "income_statement", limit=n_quarters)
+        if not periods:
+            return None
+        values = _values_for_fundamentals(conn, [p["fundamental_id"] for p in periods])
+        out = []
+        for p in periods:
+            tag_values = values.get(p["fundamental_id"], {})
+            out.append({"fiscalDateEnding": p["period_end_date"], "rdExpense": tag_values.get("rdexpense")})
+        return out
+    finally:
+        conn.close()
