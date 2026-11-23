@@ -1898,6 +1898,85 @@ def rental_merchandise_depreciation_note(sic: int | None, capex: float, deprecia
     )
 
 
+# KMT (Kennametal) real-world case, EDGAR-confirmed 2026-11-22: TTM operating
+# margin jumped from a steady ~7.4-7.9% (prior two TTM blocks) to 31.0% (most
+# recent block) -- a 4.06x ratio. Kennametal's own Q1 FY2027 10-K MD&A
+# attributes $323M of the swing to "the favorable timing of raw material-
+# related pricing compared to costs" plus tariff income -- management's own
+# language, "timing," signals a transient, not-sustainable item. Every
+# downstream FCFF methodology tested against this ticker (unmodified
+# production, Simple Ginzu, and a HessGrp/Damodaran hybrid) inherited the
+# distortion identically and overvalued KMT 5-7x relative to Morningstar/
+# Simply Wall Street -- confirming this is an EBIT-input problem, not a
+# growth/reinvestment-methodology problem, and no choice of downstream
+# formula fixes it.
+#
+# Threshold calibrated against real companies, not just KMT, to protect
+# against exactly the failure mode this file's own history warns about
+# (a clamp/gate that mistakes a genuine growth story for an anomaly): PLTR's
+# real, well-documented margin expansion (13.8% -> 21.8% -> 45.6%, a true
+# operating-leverage story, not a data error) ratios at 2.56x -- comfortably
+# under this threshold. AAPL/MSFT/NVDA/URI/EOG/CMCSA/DELL/SMCI/CVNA/DAL all
+# ratio under 1.5x. F (Ford) swings from positive to slightly negative
+# margin -- excluded by the minimum-margin floor below, not by the ratio
+# itself, since a sign-flipping ratio is meaningless on its own.
+MARGIN_BREAK_RATIO_THRESHOLD = 3.0
+MARGIN_BREAK_MIN_MARGIN = 0.02
+
+
+def margin_break_note(ebit_blocks: list, revenue_blocks: list) -> str:
+    """
+    Flag (and the caller withholds the valuation, same as the SIC-7359
+    gate above) when the most-recent-TTM operating margin is an extreme
+    outlier versus the trailing-block average -- the signature of a real
+    but transient item (raw-material-pricing timing, a one-time tariff
+    benefit, etc.) inflating current-period EBIT, which a growth-forecast
+    model would otherwise compound forward as if it were the new normal.
+
+    Deliberately NOT the same thing as calc_cyclical_normalized_ebit()'s
+    existing Adaptive Growth mechanism, which is tuned for slower, multi-
+    year commodity cycles and did not fire for KMT at all (confirmed live,
+    2026-11-22) -- this is a sharper, single-block-transition trigger for a
+    different, faster-moving distortion shape. Both can coexist; this gate
+    does not touch or supersede Adaptive Growth's own trigger.
+
+    `ebit_blocks`/`revenue_blocks`: most-recent-first TTM block lists, the
+    same shape income_statement()["ebit"]/["totalRevenue"] already return.
+    Requires at least 2 blocks (current + >=1 trailing) to have an opinion;
+    degrades to no-op on thin history, same "flag what we can determine,
+    never fabricate" discipline as everything else in this file.
+    """
+    if not ebit_blocks or not revenue_blocks or len(ebit_blocks) < 2 or len(revenue_blocks) < 2:
+        return ""
+    n = min(len(ebit_blocks), len(revenue_blocks))
+    margins = []
+    for i in range(n):
+        rev = revenue_blocks[i]
+        if rev:
+            margins.append(ebit_blocks[i] / rev)
+        else:
+            margins.append(None)
+    current = margins[0]
+    trailing = [m for m in margins[1:] if m is not None]
+    if current is None or not trailing:
+        return ""
+    trailing_avg = sum(trailing) / len(trailing)
+    if current < MARGIN_BREAK_MIN_MARGIN or trailing_avg < MARGIN_BREAK_MIN_MARGIN:
+        return ""
+    ratio = current / trailing_avg
+    if ratio <= MARGIN_BREAK_RATIO_THRESHOLD:
+        return ""
+    return (
+        f"Most-recent-TTM operating margin ({current:.1%}) is {ratio:.1f}x the "
+        f"trailing {len(trailing)}-block average ({trailing_avg:.1%}) -- confirmed "
+        "via EDGAR (Kennametal/KMT, 2026-11-22) that this signature indicates a "
+        "real but transient item (e.g. raw-material-pricing timing, one-time "
+        "tariff income) inflating the current period, not a sustainable margin "
+        "shift. Valuation withheld rather than grown forward from an unverified "
+        "earnings base."
+    )
+
+
 def high_growth_rate_note(growth_rate: float, cap: float = 0.30) -> str:
     """
     Flag (never cap) when the explicit-period growth rate exceeds `cap`.
@@ -3899,6 +3978,24 @@ def _value_stock_fcff(ticker: str, growth_period: int, industry: str, db_path: s
                 analyst_count=analyst_count,
             )
 
+        margin_break = margin_break_note(inc_stmnt["ebit"], inc_stmnt["totalRevenue"])
+        if margin_break:
+            logger.warning(f"{ticker}: {margin_break}")
+            return Stock_Value(
+                ticker=ticker, valuation_date=valuation_date, ent_name=ent_name,
+                industry=industry, cik=cik,
+                beta=calc_levered_beta(unlevered_beta, bv_debt, market_cap, MARGINAL_TAX_RATE),
+                market_cap=market_cap,
+                price=price, shares_outstanding=shares_outstanding,
+                risk_free_rate=RISK_FREE, eq_premium=EQ_PREM,
+                growth_rate=0.0, cost_of_capital=0.0, wealth_pc=0.0,
+                fcff_value=0.0, terminal_value=0.0, share_value=0.0,
+                margin_of_safety=0.0, margin_of_safety_pc=0.0, target_price=0.0,
+                earnings_yield=0.0, dividend_yield=dividend_yield,
+                notes=margin_break,
+                analyst_count=analyst_count,
+            )
+
         return_on_capital, roc_notes = calc_gated_return_on_capital(
             ticker, adjusted_ebiat, adjusted_bv_equity, bv_debt, bal_sht, inc_stmnt, db_path
         )
@@ -4869,6 +4966,10 @@ def _value_stock_detail_fcff(
         rental_merch_note = rental_merchandise_depreciation_note(sic, capex, depreciation)
         if rental_merch_note:
             raise ValueError(rental_merch_note)
+
+        margin_break = margin_break_note(inc_stmnt["ebit"], inc_stmnt["totalRevenue"])
+        if margin_break:
+            raise ValueError(margin_break)
 
         return_on_capital, roc_notes = calc_gated_return_on_capital(
             ticker, adjusted_ebiat, adjusted_bv_equity, bv_debt, bal_sht, inc_stmnt, db_path
