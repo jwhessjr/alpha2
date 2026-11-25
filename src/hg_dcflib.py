@@ -3029,7 +3029,15 @@ def get_industry_pe(industry):
     if industry:
         for _, row in pe_table.iterrows():
             try:
-                if industry in row["Industry Name"]:
+                # A matched row's own Trailing PE can be NaN (confirmed live
+                # 2026-11-25: "Chemical (Diversified)" has no money-making
+                # firms with a current-year PE) -- returning NaN here would
+                # silently defeat the P/E ceiling downstream, since
+                # `pe_ratio > nan` is always False in Python. Skip a NaN
+                # match and keep scanning / fall through to Total Market,
+                # the same "no usable data here" treatment every other
+                # missing-field case in this file already gets.
+                if industry in row["Industry Name"] and pd.notna(row["Trailing PE"]):
                     logger.info(f"Industry Trailing P/E ({row['Industry Name']}) = {row['Trailing PE']}")
                     return row["Trailing PE"]
             except TypeError:
