@@ -28,6 +28,7 @@ else:
 
 _indname_df: pd.DataFrame | None = None
 _betas_df: pd.DataFrame | None = None
+_pedata_df: pd.DataFrame | None = None
 _default_spread_df: pd.DataFrame | None = None
 _rd_amort_df: pd.DataFrame | None = None
 _industry_growth_df: pd.DataFrame | None = None
@@ -42,6 +43,10 @@ _DAMODARAN_SOURCES = {
     },
     "betas": {
         "url": "https://pages.stern.nyu.edu/~adamodar/pc/datasets/betas.xls",
+        "ext": ".xls",
+    },
+    "pedata": {
+        "url": "https://pages.stern.nyu.edu/~adamodar/pc/datasets/pedata.xls",
         "ext": ".xls",
     },
 }
@@ -129,6 +134,28 @@ def _get_betas() -> pd.DataFrame:
             skiprows=9,
         )
     return _betas_df
+
+
+def _get_pedata() -> pd.DataFrame:
+    """Cached loader for Damodaran's industry P/E-multiples table
+    (pedata.xls), used by get_industry_pe(). Downloaded/refreshed yearly
+    via _get_damodaran_file(), same convention as _get_betas() -- added
+    2026-11-25 after Jim noticed growth_screen_2.py's blanket S&P 500
+    median P/E ceiling (one number for every industry) doesn't match
+    real industry P/E spread (confirmed ranging ~18x to ~93x trailing
+    across Damodaran's own 94-industry table -- see docs/decisions.md
+    2026-11-25 if logged). This is a NEW lookup, not yet wired into
+    growth_screen_2.py's production screen_ticker() gates -- it feeds a
+    separate test screen only, per Jim's own framing."""
+    global _pedata_df
+    if _pedata_df is None:
+        path = _get_damodaran_file("pedata")
+        _pedata_df = pd.read_excel(
+            path,
+            sheet_name="Industry Averages",
+            skiprows=7,
+        )
+    return _pedata_df
 
 
 def _get_default_spread() -> pd.DataFrame:
@@ -2973,6 +3000,45 @@ def get_industry_de(industry):
 
     logger.info(f"Industry D/E {industryDE}")
     return industryDE
+
+
+def get_industry_pe(industry):
+    """
+    Damodaran's industry-average Trailing P/E (pedata.xls, "Industry
+    Averages" sheet) -- a SIMPLE (equal-weighted) AVERAGE across
+    money-making firms only in the industry group, NOT a median. The
+    file's own "Variables & FAQ" sheet says so explicitly: "Simple
+    average of PE ratios ... Will be biased by non-money making firms
+    and by equal averaging." Money-losing firms (negative trailing
+    earnings) are excluded from the average entirely -- a cluster of
+    wealth-destroyers in an industry does NOT drag this number down.
+    The skew risk runs the other way: a handful of very expensive
+    survivors can pull an industry's average up (Advertising's Current
+    PE of 132 vs. its own Trailing PE of 44, in the same table, shows
+    how far Current/Trailing/Forward can diverge within one industry).
+
+    Same substring-match convention as _lookup_beta_row()/
+    get_industry_revenue_growth() (industry in row["Industry Name"],
+    first match wins, per row order). Defaults to the table's own
+    "Total Market" row if industry isn't found or is None/empty -- same
+    never-raise philosophy as get_beta()'s 1.0 default and
+    get_industry_revenue_growth()'s Total Market fallback.
+    """
+    pe_table = _get_pedata()
+
+    if industry:
+        for _, row in pe_table.iterrows():
+            try:
+                if industry in row["Industry Name"]:
+                    logger.info(f"Industry Trailing P/E ({row['Industry Name']}) = {row['Trailing PE']}")
+                    return row["Trailing PE"]
+            except TypeError:
+                continue
+
+    total_market = pe_table[pe_table["Industry Name"] == "Total Market"]
+    fallback = total_market["Trailing PE"].iloc[0] if len(total_market) else 20.0
+    logger.info(f"Industry Trailing P/E: no match for {industry!r} — using Total Market fallback {fallback}")
+    return fallback
 
 
 def get_default_spread(intCover):
