@@ -1,0 +1,82 @@
+Ticker,Industry Group,Notes
+AADX,Aerospace/Defense,SIC 3728 (Aircraft Parts)
+ADIG,Retail (Distributors),SIC 5072 (Hardware Wholesale)
+AGNT,Real Estate (Operations & Services),SIC 6531 (Real Estate Agents/Managers)
+AHRT,Real Estate (General/Diversified),SIC 6500
+ALMR,Healthcare Products,SIC 3826 (Lab Instruments)
+ALOY,Metals & Mining,SIC 1000
+APMD,Drugs (Biotechnology),SIC 2834
+AVEX,Aerospace/Defense,SIC 3721 (Aircraft)
+AVLN,Drugs (Biotechnology),SIC 2834
+BATRA,Entertainment,"SIC 7900 -- Atlanta Braves Holdings Class A, same bucket as BATR.K already in indname"
+BELFB,Electronics (General),SIC 3677 (Electronic Coils/Transformers) -- same bucket as BELF.A (Bel Fuse Class A) already in indname
+BOBS,Retail (Special Lines),"verified live: Bob's Discount Furniture, recent IPO"
+BRUN,Computer Services,SIC 7374
+BXDC,Real Estate (General/Diversified),SIC 6500
+CALY,Recreation,SIC 3949 (Sporting/Athletic Goods)
+CASK,Beverage (Alcoholic),SIC 5180 (Wine/Distilled Beverages Wholesale)
+CENTA,Retail (Distributors),SIC 5190 (Misc Nondurable Goods Wholesale)
+CNTB,Drugs (Biotechnology),SIC 2834
+CNTN,Financial Svcs. (Non-bank & Insurance),SIC 6199
+COAG,Drugs (Biotechnology),SIC 2836
+CSQR,Computer Services,SIC 7370
+CVSA,Education,SIC 8200
+DCH,Auto Parts,SIC 3714
+DFTX,Drugs (Biotechnology),SIC 2833 (Medicinal Chemicals)
+DMRA,Drugs (Biotechnology),SIC 2834
+EIKN,Drugs (Biotechnology),SIC 2836 (Biological Products)
+ELMT,Machinery,"SIC 3490 -- generic fabricated-metal-products code, LOWEST CONFIDENCE, no clean Damodaran match"
+ENVXW,Electronics (General),SIC 3690 (Electronic Components)
+EROC,Electrical Equipment,SIC 3620
+FCBM,Banks (Regional),SIC 6022
+GENB,Drugs (Biotechnology),SIC 2834
+GLIBK,Cable TV,"SIC 4841 -- GCI Liberty Class K, same bucket as GLIB.A already in indname"
+GMRS,Transportation,SIC 4700
+GPGI,Financial Svcs. (Non-bank & Insurance),SIC 6199
+HAPN,Financial Svcs. (Non-bank & Insurance),SIC 6141 (Personal Credit)
+HOS,Oilfield Svcs/Equip.,SIC 1389
+HUCK,Software (System & Application),SIC 7372
+IA,Computer Services,SIC 7371
+INFQ,Electronics (General),"verified live: Infleqtion (ex-Churchill Capital X SPAC), quantum computing/sensing hardware -- SIC 6770 'Blank Checks' is stale, predates the completed merger"
+ITG,Engineering/Construction,SIC 1623 (Water/Sewer/Pipeline Construction)
+KARD,Drugs (Biotechnology),SIC 2834
+KEEL,Financial Svcs. (Non-bank & Insurance),SIC 6199
+KGEI,Oil/Gas (Production and Exploration),SIC 1311
+KLRA,Drugs (Biotechnology),SIC 2834
+KWY,Insurance (Prop/Cas.),SIC 6331
+LCLN,Investments & Asset Management,SIC 6282
+LFTO,Computer Services,SIC 7374
+METCB,Coal & Related Energy,SIC 1220
+MMED,Healthcare Products,SIC 3841 (Surgical/Medical Instruments)
+MOBI,Healthcare Products,SIC 3841
+NHP,R.E.I.T.,SIC 6798
+OBMT,Banks (Regional),SIC 6022
+ODTX,Drugs (Biotechnology),SIC 2836
+OFRM,Food Processing,SIC 2000
+PBLS,Drugs (Biotechnology),SIC 2834
+PDLI,Drugs (Biotechnology),SIC 2836
+PLGO,Insurance (Prop/Cas.),SIC 6331
+QUIT,Healthcare Products,SIC 2835 (In Vitro/In Vivo Diagnostics)
+REF,Apparel,SIC 2330 (Women's Outerwear)
+RUSHB,Retail (Automotive),"SIC 5500 -- Rush Enterprises Class B, same bucket as RUSH.A already in indname"
+RYZ,Metals & Mining,SIC 5051 (Metals Service Centers)
+SBMT,Precious Metals,"verified live: Silver Bow Mining, silver/zinc/gold/lead/copper explorer"
+SCTX,Drugs (Biotechnology),SIC 2836
+SHAZ,Computer Services,SIC 7374
+SPTX,Drugs (Biotechnology),SIC 2834
+SSMR,Precious Metals,verified live: Sunshine Silver Mining & Refining
+SUJA,Beverage (Soft),SIC 2080
+SVIA,Financial Svcs. (Non-bank & Insurance),SIC 6199
+SWMR,Software (System & Application),SIC 7372
+THRD,Drugs (Biotechnology),SIC 2834
+TRAX,Drugs (Biotechnology),SIC 2834
+TXCP,Banks (Regional),SIC 6022
+UA,Apparel,SIC 2300
+URG,Metals & Mining,"verified live: Ur-Energy, uranium miner, no Damodaran uranium bucket"
+UUUU,Metals & Mining,"verified live: Energy Fuels, uranium/rare-earth/critical minerals"
+VGNT,Auto Parts,SIC 3714
+XMAX,Furn/Home Furnishings,SIC 2510
+XRN,R.E.I.T.,SIC 6798
+YSS,Aerospace/Defense,SIC 3760 (Guided Missiles/Space Vehicles)
+YSWY,Retail (Grocery and Food),SIC 5411
+ZSQR,Financial Svcs. (Non-bank & Insurance),SIC 6199

@@ -158,6 +158,34 @@ def _get_pedata() -> pd.DataFrame:
     return _pedata_df
 
 
+_indname_supplement_df: pd.DataFrame | None = None
+
+
+def _get_indname_supplement() -> pd.DataFrame:
+    """Cached loader for the manually-curated ticker->Damodaran-industry
+    supplement, used by get_industry()'s fallback. Added 2026-12-03:
+    confirmed live that 94 Russell 2000 tickers failed "Industry not
+    found" -- 81 of them have real, SEC-confirmed SIC codes (not the
+    non-equity-holdings-leakage class of bug already fixed 2026-08-27),
+    just absent from the auto-downloaded indname table (too small/thin
+    for Damodaran's manually-curated universe, or genuinely new listings
+    not yet reflected there). Deliberately does NOT go through
+    _get_damodaran_file()'s yearly download/fallback pipeline -- same
+    reasoning as _get_default_spread()/_get_rd_amort() above: this is a
+    git-tracked, manually curated file we own, with no download URL and
+    no auto-refresh. Missing file degrades to an empty DataFrame (never
+    raises) -- a supplement with nothing to add must never block the
+    primary indname lookup's own existing fallback-to-raise behavior."""
+    global _indname_supplement_df
+    if _indname_supplement_df is None:
+        path = _DATA_DIR / "indname_manual_supplement.csv"
+        if path.exists():
+            _indname_supplement_df = pd.read_csv(path)
+        else:
+            _indname_supplement_df = pd.DataFrame(columns=["Ticker", "Industry Group", "Notes"])
+    return _indname_supplement_df
+
+
 def _get_default_spread() -> pd.DataFrame:
     """Cached loader for Damodaran's interest-coverage default-spread bucket
     table, used by get_default_spread(). Deliberately does NOT go through
@@ -2973,10 +3001,19 @@ def get_industry(company):
     found; a non-US match is kept as a fallback but the scan continues in
     case a US match appears later in the table.
 
+    Falls back to the manually-curated supplement (added 2026-12-03,
+    _get_indname_supplement()) when the primary table has no match at
+    all -- confirmed live that 81 real, SIC-verified Russell 2000 tickers
+    are simply absent from the auto-downloaded indname table (too small/
+    thin for Damodaran's manually-curated universe, or a ticker-notation
+    mismatch -- see that function's docstring). The supplement is
+    consulted ONLY after the primary table's full scan comes up empty,
+    never preferred over a real indname match.
+
     Raises
     ------
     ValueError
-        If no matching row is found for the ticker at all.
+        If no matching row is found for the ticker in either table.
     """
     indName = _get_indname()
 
@@ -3002,9 +3039,17 @@ def get_industry(company):
         except Exception as e:
             logger.debug(f"Error reading industry {e}")
 
-    if industry is None:
-        raise ValueError(f"Industry not found for {company}")
-    return industry
+    if industry is not None:
+        return industry
+
+    supplement = _get_indname_supplement()
+    match = supplement[supplement["Ticker"] == company]
+    if len(match):
+        industry = match.iloc[0]["Industry Group"]
+        logger.info(f"Industry Group {industry} (manual supplement)")
+        return industry
+
+    raise ValueError(f"Industry not found for {company}")
 
 
 def _lookup_beta_row(industry):
