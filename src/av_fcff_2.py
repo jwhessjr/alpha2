@@ -1634,6 +1634,23 @@ def calc_tax_rate(inc_stmnt):
             f"Negative/zero pre-tax income — using marginal tax rate {MARGINAL_TAX_RATE:.4f}"
         )
         return MARGINAL_TAX_RATE
+    if not inc_stmnt["income_tax_expense"]:
+        # No reported tax-expense data at all (confirmed live 2026-12-03:
+        # SMTI/PANL/ABUS/AGEN/AVBP/FHTX -- thin, often-loss-making
+        # companies with an occasional positive-pretax quarter but no
+        # disclosed cash tax expense, e.g. NOL-carryforward offsets).
+        # Degrade to the marginal rate, the SAME conservative "no real
+        # signal" treatment the negative-pretax-income branch above
+        # already uses -- never default to 0.0 here, which would be the
+        # most AGGRESSIVE possible guess (maximizing EBIAT/FCFF/IV from a
+        # genuine data gap, the opposite of the "missing data never
+        # inflates the result" discipline this gate exists to protect).
+        logger.warning(
+            "No income_tax_expense data available despite positive pre-tax "
+            f"income — using marginal tax rate {MARGINAL_TAX_RATE:.4f} "
+            "(conservative default, not a 0% assumption)."
+        )
+        return MARGINAL_TAX_RATE
     eff_tax_rate = inc_stmnt["income_tax_expense"][0] / income_before_tax
     # Clamp to [0, marginal rate] to prevent sign-flip in FCFF projections
     eff_tax_rate = min(max(eff_tax_rate, 0.0), MARGINAL_TAX_RATE)

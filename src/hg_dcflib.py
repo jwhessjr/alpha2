@@ -1642,10 +1642,14 @@ def get_inc_stmnt_repository(company: str, apiKey: str, is_financial_or_reit: bo
                    len(fields["revenue"]), len(fields["net_income"]),
                    len(fields["int_exp"]), len(fields["int_inc"]))
 
+    tax = list(fields["tax"])
+    if not tax:
+        tax = _partial_quarterly_fallback(company, "incometaxexpense", negate=False, statement_type="income_statement")
+
     income_statement = {
         "ebit": list(fields["ebit"]),
         "incomeBeforeTax": list(fields["pretax"]),
-        "income_tax_expense": list(fields["tax"]),
+        "income_tax_expense": tax,
         "interest_expense": [_interest_expense_block(i) for i in range(n_years)],
         "totalRevenue": list(fields["revenue"]),
         "netIncome": list(fields["net_income"]),
@@ -1752,7 +1756,8 @@ def get_bal_sheet_repository(company: str, apiKey: str, is_financial_or_reit: bo
     }
 
 
-def _partial_quarterly_fallback(company: str, tag: str, negate: bool) -> list:
+def _partial_quarterly_fallback(company: str, tag: str, negate: bool,
+                                 statement_type: str = "cash_flow_statement") -> list:
     """get_cash_flow_repository()'s fallback for capex/depreciation, added
     2026-12-03: fetch_quarterly_ttm()'s own most-recent-block completeness
     rule (correct and intentional for every other field/caller) zeroes an
@@ -1766,17 +1771,23 @@ def _partial_quarterly_fallback(company: str, tag: str, negate: bool) -> list:
     calc_capital_expenditures()'s rd_capitalized docstring for that
     separate, economically-different case).
 
+    Also reused by get_inc_stmnt_repository() for income_tax_expense
+    (statement_type="income_statement") -- same TTM-block mechanism,
+    same gap shape (confirmed live for FENC/OMER: 2/4 and 3/4 quarters
+    of real tax expense, zeroed by the same front-block rule).
+
     negate: True for capex (repository's purchaseofplantpropertyand-
     equipment tag is negative-signed; this function's callers expect a
     positive magnitude, same convention as the primary fetch above).
-    False for depreciationexpense (already positive-signed in the
-    repository, confirmed live against XOM).
+    False for depreciationexpense/incometaxexpense (already positive-
+    signed in the repository, confirmed live against XOM/FENC).
 
     Returns [] (not a crash) if even the partial-sum fallback finds
     nothing -- the ticker then falls through to whatever the caller's own
     next-level fallback is (e.g. av_fcff_2.py's R&D-capitalization
-    rd_capitalized exception, or a plain raise for a ticker with neither)."""
-    total, present, checked = fetch_partial_ttm_sum(company, "cash_flow_statement", tag, n_quarters=4)
+    rd_capitalized exception, calc_tax_rate()'s marginal-rate degrade, or
+    a plain raise for a ticker with none of those)."""
+    total, present, checked = fetch_partial_ttm_sum(company, statement_type, tag, n_quarters=4)
     if total is None:
         return []
     logger.warning(
