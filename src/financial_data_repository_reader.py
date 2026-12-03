@@ -1,6 +1,10 @@
 """
 financial_data_repository_reader.py — read-only adapter over the Intrinio
-40-quarter financial-statement repository (/Volumes/Financial_Data/financial_data.db).
+financial-statement repository (/Volumes/Financial_Data/financial_data.db),
+a 44-quarter/11-year rolling window per company (widened from 40/10yr
+2026-11-23, commit 2a12cba -- see lib/filing_ingest_core.py's TARGET_DEPTH
+for the enforced cap and backfill_to_depth()/prune_to_depth() for how it's
+maintained).
 
 Retires moat_score.py's own live Alpha Vantage / Intrinio annual-statement
 fetch (hg_dcflib.get_*_intrinio_annual() + AV annualReports fallback) as
@@ -593,6 +597,61 @@ def fetch_quarterly_ttm(
             "latest_period": (latest["fiscal_year"], latest["fiscal_period"], latest["period_end_date"]),
             "latest_values": values.get(latest["fundamental_id"], {}),
         }
+    finally:
+        conn.close()
+
+
+def fetch_partial_ttm_sum(
+    ticker: str, statement_type: str, tag: str, n_quarters: int = 4,
+    db_path: str = FINANCIAL_DATA_REPOSITORY_DB_PATH,
+) -> tuple:
+    """
+    Best-effort current-period sum for ONE tag, tolerant of gaps within
+    the most recent `n_quarters` -- added 2026-12-03 as a narrow fallback
+    for `fetch_quarterly_ttm()`'s own most-recent-block completeness rule
+    (correct and intentional for that function's every other caller/field,
+    not something this touches): a single missing quarter anywhere in the
+    front block makes fetch_quarterly_ttm() return an empty list for that
+    field entirely, even when the other 1-3 quarters in the SAME window
+    have real data. Confirmed live 2026-12-03 against a 12-ticker backlog
+    (CTGO/CURI/ED/GATX/KRO/LGIH/PANL/PNRG/TRAK/USGO/XOM/XPRO) whose real
+    capex was being discarded this way -- e.g. CTGO has real capex for
+    2 of its last 4 quarters, zeroed to nothing by the strict block rule.
+
+    Sums whatever quarters ARE present, never fabricating the missing
+    ones (same "flag, don't fabricate" discipline as everywhere else in
+    this module) -- this is a smaller, more honest degree of
+    approximation than treating capex as $0 (R&D-capitalization's own
+    fallback, a different and economically-motivated case) or
+    substituting an unrelated total-investing-activities figure (confirmed
+    too volatile/sign-inconsistent to be a safe capex proxy -- GATX's
+    netcashfrominvestingactivities swung to -$4.36B in one quarter alone).
+
+    Returns (sum_value, quarters_present, quarters_checked):
+      - sum_value is None if the ticker can't be resolved, has zero
+        periods for this statement_type, or has zero quarters with this
+        specific tag populated within the window (nothing to sum).
+      - quarters_present/quarters_checked let the caller judge and log
+        the coverage (e.g. "2/4 quarters") rather than silently accepting
+        a partial figure with no visibility into how partial it is.
+    """
+    conn = _connect(db_path)
+    try:
+        company_id = resolve_company_id(conn, ticker)
+        if company_id is None:
+            return None, 0, 0
+        periods = _recent_periods(conn, company_id, statement_type, limit=n_quarters)
+        if not periods:
+            return None, 0, 0
+        fundamental_ids = [p["fundamental_id"] for p in periods]
+        values = _values_for_fundamentals(conn, fundamental_ids)
+        present = [
+            values.get(fid, {}).get(tag) for fid in fundamental_ids
+            if values.get(fid, {}).get(tag) is not None
+        ]
+        if not present:
+            return None, 0, len(periods)
+        return sum(present), len(present), len(periods)
     finally:
         conn.close()
 

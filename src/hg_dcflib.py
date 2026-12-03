@@ -1551,6 +1551,7 @@ def get_cash_flow_intrinio(company: str, apiKey: str) -> dict:
 
 from financial_data_repository_reader import (
     fetch_quarterly_ttm, fetch_point_in_time_series, fetch_quarterly_rd_series,
+    fetch_partial_ttm_sum,
     FINANCIAL_DATA_REPOSITORY_DB_PATH, _connect, resolve_company_id,
     _recent_periods, _values_for_fundamentals,
 )
@@ -1751,6 +1752,40 @@ def get_bal_sheet_repository(company: str, apiKey: str, is_financial_or_reit: bo
     }
 
 
+def _partial_quarterly_fallback(company: str, tag: str, negate: bool) -> list:
+    """get_cash_flow_repository()'s fallback for capex/depreciation, added
+    2026-12-03: fetch_quarterly_ttm()'s own most-recent-block completeness
+    rule (correct and intentional for every other field/caller) zeroes an
+    entire field when even ONE quarter in the front 4-quarter block is
+    missing -- confirmed live this was discarding REAL capex/depreciation
+    data for a 12-ticker backlog (CTGO/CURI/ED/GATX/KRO/LGIH/PANL/PNRG/
+    TRAK/USGO/XOM/XPRO) that had 1-3 of their last 4 quarters genuinely
+    populated. fetch_partial_ttm_sum() sums whatever quarters ARE present
+    instead -- a smaller, more honest degree of approximation than either
+    treating the figure as $0 or substituting an unrelated total (see
+    calc_capital_expenditures()'s rd_capitalized docstring for that
+    separate, economically-different case).
+
+    negate: True for capex (repository's purchaseofplantpropertyand-
+    equipment tag is negative-signed; this function's callers expect a
+    positive magnitude, same convention as the primary fetch above).
+    False for depreciationexpense (already positive-signed in the
+    repository, confirmed live against XOM).
+
+    Returns [] (not a crash) if even the partial-sum fallback finds
+    nothing -- the ticker then falls through to whatever the caller's own
+    next-level fallback is (e.g. av_fcff_2.py's R&D-capitalization
+    rd_capitalized exception, or a plain raise for a ticker with neither)."""
+    total, present, checked = fetch_partial_ttm_sum(company, "cash_flow_statement", tag, n_quarters=4)
+    if total is None:
+        return []
+    logger.warning(
+        f"{company}: {tag} TTM block incomplete ({present}/{checked} quarters) -- "
+        "using a partial-quarter sum as a best-effort current-period figure."
+    )
+    return [-total] if negate else [total]
+
+
 def get_cash_flow_repository(company: str, apiKey: str) -> dict:
     """
     financial_data_repository-backed equivalent of get_cash_flow_intrinio()
@@ -1790,7 +1825,11 @@ def get_cash_flow_repository(company: str, apiKey: str) -> dict:
     # degrades the same way), while the bank/insurer route is completely
     # unaffected since it never reads those two fields.
     capex = [-v for v in fields["capex"]]
+    if not capex:
+        capex = _partial_quarterly_fallback(company, "purchaseofplantpropertyandequipment", negate=True)
     depreciation = _combine_blocks_tolerant(fields["depr"], fields["amort"])
+    if not depreciation:
+        depreciation = _partial_quarterly_fallback(company, "depreciationexpense", negate=False)
     dividends_paid = list(fields["divs"])
     buybacks = _combine_blocks_tolerant(fields["buyback"], fields["issuance"])
     net_new_debt = _combine_blocks_tolerant(fields["debt_issued"], fields["debt_repaid"])
