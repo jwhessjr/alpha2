@@ -3094,13 +3094,24 @@ def get_default_spread(intCover):
 
 
 def get_rAndD_years(industry):
+    """R&D amortization life, in whole years. Found live 2026-12-03: pandas
+    reads RD_Amortization.xlsx's "Years" column as float64 (e.g. 3.0, not
+    3), and that un-cast float silently reached get_rAndD_repository()'s
+    list slicing (`rd_amount[:rd_years]`), which raises TypeError on a
+    non-int index -- confirmed this broke R&D-capitalization for EVERY
+    R&D-bearing ticker tested, including AAPL/NVDA/ADBE, not just thin-
+    coverage names. Every existing caller's test suite mocked this
+    function with an int `return_value=0`, so the real float-returning
+    path was never exercised. int() here, once, at the source -- a
+    whole-number amortization life should never have been a float in the
+    first place."""
     amortYears = _get_rd_amort()
 
     rAndD_years = 0  # default: no R&D amortization if industry not found
     for index, row in amortYears.iterrows():
         try:
             if industry == row["Industry"]:
-                rAndD_years = row["Years"]
+                rAndD_years = int(row["Years"])
                 logger.info(f"Years = {rAndD_years}")
                 break
         except (TypeError, AttributeError):
