@@ -927,7 +927,7 @@ def calc_stable_beta(unlevered_beta):
     return stable_beta
 
 
-def calc_capital_expenditures(cash_flw):
+def calc_capital_expenditures(cash_flw, rd_capitalized=False):
     """
     Current-year (TTM) capex only.
 
@@ -945,11 +945,35 @@ def calc_capital_expenditures(cash_flw):
     and reverted for R&D on AAPL. This directly explained most of the gap
     between our engine's growth rate (10.6%) and Ginzu's own native growth
     rate on identical data (23.9%) for GOOG.
+
+    rd_capitalized (added 2026-12-03, Jim's direct instruction): when
+    financial_data.db has zero quarters of traditional PP&E capex AND
+    this ticker has real, capitalizable R&D expense (determined by the
+    caller, calc_fcff(), from its own amort_schedule parameter), degrade
+    to $0.0 instead of raising. Confirmed live 2026-12-03 against a
+    134-ticker stuck-valuation backlog: these are asset-light, R&D-driven
+    companies (clinical-stage biotechs that outsource manufacturing,
+    etc.) where a near-zero REAL PP&E capex is economically plausible --
+    not a data gap papered over with a convenient default. Their real
+    reinvestment is captured separately via R&D capitalization
+    (calc_reinvestment()'s rAndDExpense/Current_Year_Amortization terms)
+    -- this zero-fill does not replace or double-count that. A ticker
+    with no confirmed R&D data still raises exactly as before -- the
+    general "never zero-fill missing data" rule (docs/decisions.md item
+    8) is unchanged for everyone else.
     """
-    return cash_flw["capex"][0]
+    capex = cash_flw["capex"]
+    if not capex and rd_capitalized:
+        logger.warning(
+            "No traditional PP&E capex data available for an R&D-capitalized "
+            "ticker -- treating capex as $0.0 (real investment captured via "
+            "R&D capitalization instead)."
+        )
+        return 0.0
+    return capex[0]
 
 
-def calc_depreciation(cash_flw):
+def calc_depreciation(cash_flw, rd_capitalized=False):
     """
     Current-year (TTM) depreciation only.
 
@@ -958,8 +982,23 @@ def calc_depreciation(cash_flw):
     mirror capex, but Ginzu feeds depreciation (B15) as a single raw current-
     year figure too, and the same GOOG capex investigation found
     depreciation similarly diluted (TTM $25.2B vs. 5-year average $16.2B).
+
+    rd_capitalized (added 2026-12-03): same exception, same reasoning, as
+    calc_capital_expenditures()'s own rd_capitalized param -- confirmed
+    live against ABNB that a company with no traditional PP&E capex also
+    has no depreciation to report (no depreciable asset base to begin
+    with), the same economically-plausible-zero case, not a second,
+    unrelated data gap.
     """
-    return cash_flw["depreciation"][0]
+    depreciation = cash_flw["depreciation"]
+    if not depreciation and rd_capitalized:
+        logger.warning(
+            "No depreciation data available for an R&D-capitalized ticker "
+            "with no traditional PP&E capex -- treating depreciation as "
+            "$0.0 (no depreciable asset base to begin with)."
+        )
+        return 0.0
+    return depreciation[0]
 
 
 def calc_chng_wc(bal_sht):
@@ -1125,14 +1164,23 @@ def capitalizerAndD(ticker, rd_years, api_key):
     return rd_table
 
 
-def calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate):
+def calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate, amort_schedule=None):
+    """amort_schedule (added 2026-12-03, optional, default None): when
+    supplied and it shows real R&D expense for this ticker, an empty
+    traditional-capex AND/OR depreciation list degrades to $0.0 instead
+    of raising -- see calc_capital_expenditures()'s/calc_depreciation()'s
+    docstrings. None preserves the exact prior behavior (raise on empty)
+    for every caller that doesn't pass it; this parameter only ever
+    widens who can be valued, never changes a result for a ticker that
+    already had real capex/depreciation data."""
     ebiat = inc_stmnt["ebit"][0] * (1 - eff_tax_rate)
     logger.info(f"ebiat {ebiat:,.2f}")
-    capex = calc_capital_expenditures(cash_flw)
+    rd_capitalized = bool(amort_schedule) and amort_schedule.get("rAndDExpense", [0.0])[0] > 0
+    capex = calc_capital_expenditures(cash_flw, rd_capitalized=rd_capitalized)
     logger.info(f"Capex {capex:,.2f}")
     chng_nc_wc = calc_chng_wc(bal_sht)
     logger.info(f"Change WC {chng_nc_wc:,.2f}")
-    depreciation = calc_depreciation(cash_flw)
+    depreciation = calc_depreciation(cash_flw, rd_capitalized=rd_capitalized)
     logger.info(f"Depreciation {depreciation:,.2f}")
     fcff = ebiat - capex + depreciation - chng_nc_wc
     logger.info(f"FCFF {fcff:,.2f}")
@@ -4009,15 +4057,22 @@ def _value_stock_fcff(ticker: str, growth_period: int, industry: str, db_path: s
 
         stable_beta = calc_stable_beta(unlevered_beta)
         eff_tax_rate = calc_tax_rate(inc_stmnt)
-        fcff_data = calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate)
+
+        # capitalizerAndD() moved ahead of calc_fcff() (2026-12-03) so an
+        # empty traditional-capex list can be told apart from a genuinely
+        # missing one -- see calc_fcff()'s/calc_capital_expenditures()'s
+        # docstrings. Degrades the same safe way as always on its own
+        # failure (zeroed schedule), so this reorder changes nothing for
+        # a ticker capitalizerAndD() couldn't handle anyway.
+        amort_schedule = capitalizerAndD(ticker, rd_years, MY_API_KEY)
+        logger.info(f"Amortization Schedule {amort_schedule}")
+
+        fcff_data = calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate, amort_schedule)
 
         ebiat = fcff_data[0]
         capex = fcff_data[1]
         chng_nc_wc = fcff_data[2]
         depreciation = fcff_data[3]
-
-        amort_schedule = capitalizerAndD(ticker, rd_years, MY_API_KEY)
-        logger.info(f"Amortization Schedule {amort_schedule}")
 
         # Cyclical EBIT normalization (Damodaran's "relative average over
         # time" method, 2026-09-22) — must run BEFORE calc_adj_ebit(), on
@@ -5089,14 +5144,17 @@ def _value_stock_detail_fcff(
 
         stable_beta = calc_stable_beta(unlevered_beta)
         eff_tax_rate = calc_tax_rate(inc_stmnt)
-        fcff_data = calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate)
+
+        # Reordered ahead of calc_fcff() (2026-12-03) -- see the matching
+        # comment in _value_stock_fcff().
+        amort_schedule = capitalizerAndD(ticker, rd_years, MY_API_KEY)
+
+        fcff_data = calc_fcff(inc_stmnt, bal_sht, cash_flw, eff_tax_rate, amort_schedule)
 
         ebiat = fcff_data[0]
         capex = fcff_data[1]
         chng_nc_wc = fcff_data[2]
         depreciation = fcff_data[3]
-
-        amort_schedule = capitalizerAndD(ticker, rd_years, MY_API_KEY)
 
         # annual_reports is also reused below by the HessGrp growth-forecast
         # methodology (2026-10-01) -- initialized to [] so it's always
