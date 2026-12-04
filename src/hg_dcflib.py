@@ -2993,35 +2993,17 @@ _US_EXCHANGES = {
 }
 
 
-def get_industry(company):
-    """
-    Look up company's Damodaran industry group from the indname table.
-
-    Prefers a US-exchange match (_US_EXCHANGES) and stops immediately once
-    found; a non-US match is kept as a fallback but the scan continues in
-    case a US match appears later in the table.
-
-    Falls back to the manually-curated supplement (added 2026-12-03,
-    _get_indname_supplement()) when the primary table has no match at
-    all -- confirmed live that 81 real, SIC-verified Russell 2000 tickers
-    are simply absent from the auto-downloaded indname table (too small/
-    thin for Damodaran's manually-curated universe, or a ticker-notation
-    mismatch -- see that function's docstring). The supplement is
-    consulted ONLY after the primary table's full scan comes up empty,
-    never preferred over a real indname match.
-
-    Raises
-    ------
-    ValueError
-        If no matching row is found for the ticker in either table.
-    """
-    indName = _get_indname()
-
+def _scan_indname_for_ticker(indName, ticker):
+    """Shared row-scan against the indname table for one exact ticker
+    string. Prefers a US-exchange match (_US_EXCHANGES) and stops
+    immediately once found; a non-US match is kept as a fallback but the
+    scan continues in case a US match appears later in the table. Returns
+    None if nothing matches."""
     industry = None
     for index, row in indName.iterrows():
         try:
             parts = row["Exchange:Ticker"].split(":")
-            if len(parts) < 2 or parts[1] != company:
+            if len(parts) < 2 or parts[1] != ticker:
                 continue
             matched_industry = row["Industry Group"]
             exchange = parts[0]
@@ -3038,6 +3020,48 @@ def get_industry(company):
             continue
         except Exception as e:
             logger.debug(f"Error reading industry {e}")
+    return industry
+
+
+def get_industry(company):
+    """
+    Look up company's Damodaran industry group from the indname table.
+
+    If the plain ticker has no match, retries with a dot inserted before
+    the final character (e.g. "RUSHA" -> "RUSH.A") -- Damodaran's indname
+    table stores dual-class share tickers with a dot before the class
+    suffix, while real trading symbols carry no dot. Confirmed live
+    2026-12-04 for 11 real Russell 2000 tickers (RUSHA, DGICA, KELYA,
+    VLGEA, RBCAA, BATRK, BELFA, GLIBA, IMKTA, SENEA, SNFCA) that were
+    genuinely present in the table under the dotted spelling and blocked
+    only by this notation mismatch -- a different root cause from the
+    manual-supplement tickers below, which are absent from the table
+    entirely. The dotted retry is attempted on the exact-ticker-string
+    scan only; it never consults the manual supplement.
+
+    Falls back to the manually-curated supplement (added 2026-12-03,
+    _get_indname_supplement()) when neither the plain ticker nor its
+    dotted variant match at all -- confirmed live that 81 real,
+    SIC-verified Russell 2000 tickers are simply absent from the
+    auto-downloaded indname table (too small/thin for Damodaran's
+    manually-curated universe). The supplement is consulted ONLY after
+    both primary-table lookups come up empty, never preferred over a
+    real indname match.
+
+    Raises
+    ------
+    ValueError
+        If no matching row is found for the ticker in either table.
+    """
+    indName = _get_indname()
+
+    industry = _scan_indname_for_ticker(indName, company)
+
+    if industry is None and len(company) > 1 and "." not in company:
+        dotted = company[:-1] + "." + company[-1]
+        industry = _scan_indname_for_ticker(indName, dotted)
+        if industry is not None:
+            logger.info(f"Industry Group {industry} (dot-notation retry: {dotted})")
 
     if industry is not None:
         return industry
