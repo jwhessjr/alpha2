@@ -98,6 +98,12 @@ class CrossModelDiagnostic:
     divergence_flag: str | None      # descriptive only, never a hard reject --
                                        # see docs/decisions.md 2026-10-05,
                                        # "divergence policy"
+    earnings_field_used: str = "netincometocommon"  # or "netIncome" on fallback --
+                                       # see build_financial_valuation()'s
+                                       # common-shareholder earnings fix, 2026-12-04
+    earnings_fallback_note: str | None = None  # non-None only when
+                                       # netincometocommon was unavailable and the
+                                       # pre-fix netIncome field was used instead
 
 
 @dataclass
@@ -217,7 +223,36 @@ def build_financial_valuation(
     if len(bal_sht["total_stockholders_equity"]) < 2:
         raise HgFinancialAdapterUnsupported("insufficient_balance_sheet_history", f"{ticker} needs 2 years of book equity")
 
-    net_income = inc_stmnt["netIncome"][0]
+    # Common-shareholder earnings fix (2026-12-04): the bank adapter's
+    # equity side was already common-only (bal_sht's equity is sourced
+    # from totalcommonequity, confirmed), but the earnings side was
+    # pre-preferred-dividend GAAP net income -- confirmed, to the dollar,
+    # to materially overstate common-shareholder ROE for banks with a
+    # real preferred load (BAC +4.82%/yr, C +2.96%/yr; immaterial for
+    # JPM/USB, which carry little or no preferred stock). netincometocommon
+    # already nets out preferred dividends at the source -- never
+    # re-subtract them here, that would double-count.
+    #
+    # Missing-value handling: an EMPTY list means genuinely unavailable
+    # (no row had this tag populated), distinct from a real reported 0.0
+    # (a one-element list [0.0] is truthy and used as-is). Falls back to
+    # the pre-fix netIncome field only when net_income_to_common is
+    # genuinely unavailable -- never silently estimated -- and that
+    # fallback is surfaced visibly in diagnostics.earnings_fallback_note,
+    # not just absorbed silently.
+    net_income_to_common = inc_stmnt.get("net_income_to_common")
+    if net_income_to_common:
+        net_income = net_income_to_common[0]
+        earnings_field_used = "netincometocommon"
+        earnings_fallback_note = None
+    else:
+        net_income = inc_stmnt["netIncome"][0]
+        earnings_field_used = "netIncome"
+        earnings_fallback_note = (
+            f"{ticker}: common-shareholder net income (netincometocommon) unavailable -- "
+            "falling back to pre-preferred-dividend netIncome. ROE/payout/DivGinzu starting "
+            "earnings may be overstated for a bank with meaningful preferred stock."
+        )
     bv_equity_curr = bal_sht["total_stockholders_equity"][0]
     bv_equity_prior = bal_sht["total_stockholders_equity"][1]
 
@@ -298,6 +333,8 @@ def build_financial_valuation(
         primary_warnings=list(divginzu_result.diagnostics.warnings),
         cross_check_warnings=list(eqexret_result.diagnostics.warnings),
         divergence_flag=divergence_flag,
+        earnings_field_used=earnings_field_used,
+        earnings_fallback_note=earnings_fallback_note,
     )
 
     return HgFinancialValuation(

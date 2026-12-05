@@ -1637,7 +1637,7 @@ def get_inc_stmnt_repository(company: str, apiKey: str, is_financial_or_reit: bo
         "ebit": "totaloperatingincome", "pretax": "totalpretaxincome",
         "tax": "incometaxexpense", "int_exp": "totalinterestexpense",
         "int_inc": "totalinterestincome", "revenue": "totalrevenue",
-        "net_income": "netincome",
+        "net_income": "netincome", "net_income_to_common": "netincometocommon",
     }
     result = fetch_quarterly_ttm(company, "income_statement", tags, n_quarters=12)
     if result is None:
@@ -1681,6 +1681,18 @@ def get_inc_stmnt_repository(company: str, apiKey: str, is_financial_or_reit: bo
         "interest_expense": [_interest_expense_block(i) for i in range(n_years)],
         "totalRevenue": list(fields["revenue"]),
         "netIncome": list(fields["net_income"]),
+        # Added 2026-12-04 (common-shareholder earnings fix): netincometocommon
+        # already nets out preferred dividends at the source (confirmed
+        # exactly, to the dollar, for BAC/C/FITB against financial_data.db's
+        # own income_statement-typed rows) -- never re-subtract preferred
+        # dividends from this field. An empty list here means genuinely
+        # missing (no row had this tag populated in the window), distinct
+        # from a real reported value of 0.0 -- see fetch_quarterly_ttm()'s
+        # own docstring for why a field's own list length, not a sentinel
+        # value, is the missing-vs-zero signal. Currently consumed only by
+        # lib/hg_financial_adapter.py's bank-adapter path; every other
+        # caller of this function ignores the key.
+        "net_income_to_common": list(fields["net_income_to_common"]),
     }
 
     # Single-quarter EBIT anomaly detection -- same mechanic as
