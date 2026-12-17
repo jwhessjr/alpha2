@@ -1728,6 +1728,49 @@ def get_inc_stmnt_repository(company: str, apiKey: str, is_financial_or_reit: bo
     return income_statement
 
 
+# Filing-reviewed current financing corrections in USD. Each record includes
+# CIK, balance-sheet dates, expected standardized current debt, expected
+# effective current debt after lease enrichment, and reviewed replacement.
+# Evidence: HessGrp SEC debt and lease reconciliation, 2026-12-17.
+_REVIEWED_CURRENT_DEBT = {
+    "AMZN": ("0001018724", ('2026-09-30', '2025-09-30'),
+             (None, None), (0, 0), (7207000000, 4217000000)),
+    "GOOG": ("0001652044", ('2026-09-30', '2025-09-30'),
+             (None, None), (0, 0), (1016000000, 4995000000)),
+    "GOOGL": ("0001652044", ('2026-09-30', '2025-09-30'),
+             (None, None), (0, 0), (1016000000, 4995000000)),
+    "META": ("0001326801", ('2026-09-30', '2025-09-30'),
+             (2522000000, 2113000000), (5044000000, 2113000000), (5269000000, 2113000000)),
+    "NOC": ("0001133421", ('2026-09-30', '2025-09-30'),
+             (None, None), (0, 0), (764000000, 533000000)),
+    "REZI": ("0001740332", ('2026-10-03', '2025-09-27'),
+             (None, None), (0, 0), (12000000, 20000000)),
+    "EME": ("0000105634", ('2026-09-30', '2025-09-30'),
+             (110543000, 95844000), (221086000, 95844000), (110543000, 95844000)),
+    "WSM": ("0000719955", ('2026-11-01', '2025-11-02'),
+             (212914000, 220239000), (425828000, 220239000), (212914000, 220239000)),
+    "FLOC": ("0002035149", ('2026-09-30', '2025-09-30'),
+             (8479000, None), (16958000, 0), (8479000, 7256000)),
+}
+
+
+def _apply_reviewed_current_debt(company, result, short_term_debt):
+    review = _REVIEWED_CURRENT_DEBT.get(company.upper())
+    if review is None:
+        return
+    cik, dates, standardized, effective, replacement = review
+    if (result.get("cik") != cik
+            or tuple(period[2] for period in result["periods"][:2]) != dates):
+        return
+    if (tuple(result["fields"]["std"][:2]) != standardized
+            or tuple(short_term_debt[:2]) != effective):
+        logger.warning("%s: reviewed current-debt correction skipped because inputs changed", company)
+        return
+    short_term_debt[:2] = replacement
+    logger.info("%s: applied filing-reviewed current-debt correction for %s and %s",
+                company, *dates)
+
+
 def get_bal_sheet_repository(company: str, apiKey: str, is_financial_or_reit: bool = False) -> dict:
     """
     financial_data_repository-backed equivalent of get_bal_sheet_intrinio()
@@ -1780,6 +1823,8 @@ def get_bal_sheet_repository(company: str, apiKey: str, is_financial_or_reit: bo
         )
         short_term_debt[0] = raw_short_term_debt[0] + lease_current
         long_term_debt[0] = raw_long_term_debt[0] + lease_noncurrent
+
+    _apply_reviewed_current_debt(company, result, short_term_debt)
 
     total_stockholders_equity = [safe_float(fields["equity"][i]) for i in range(n)]
 

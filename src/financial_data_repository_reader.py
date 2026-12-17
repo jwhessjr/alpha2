@@ -713,7 +713,10 @@ def fetch_point_in_time_series(
                 values.get(p["fundamental_id"], {}).get(tag) for p in selected
             ]
 
+        identity = conn.execute("SELECT cik FROM companies WHERE company_id = ?", (company_id,)).fetchone()
+        cik = str(identity["cik"] or "").strip() if identity else ""
         return {
+            "cik": cik.zfill(10) if cik.isascii() and cik.isdecimal() else "",
             "periods": [(p["fiscal_year"], p["fiscal_period"], p["period_end_date"]) for p in selected],
             "fields": field_series,
         }
